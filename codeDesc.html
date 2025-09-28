@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>带内容的自定义代码标注</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@recogito/recogito-js/dist/recogito.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/@recogito/recogito-js/dist/recogito.min.js"></script>
+  <style>
+    body {
+      font-family: sans-serif;
+      padding: 20px;
+    }
+
+    #code-container {
+      border: 1px solid #ccc;
+      padding: 15px;
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 16px;
+      white-space: pre;
+      line-height: 1.5em;
+      margin-bottom: 20px;
+    }
+
+    #annotation-renderer {
+      position: relative;
+      height: 200px;
+    }
+
+    .custom-annotation-wrapper {
+        position: absolute;
+        display: flex; /* 使用 flex 布局让横线和文字对齐 */
+        align-items: center;
+        height: 18px; /* 标注行高 */
+    }
+
+    .custom-annotation-line {
+      box-sizing: border-box;
+      height: 100%;
+      border-bottom: 2px solid red;
+      border-left: 2px solid red;
+    }
+
+    .custom-annotation-line::before {
+      content: attr(data-label);
+      position: absolute;
+      left: -20px;
+      top: 0;
+      color: red;
+      font-size: 14px;
+      font-weight: bold;
+    }
+    
+    /* 新增：标注内容的样式 */
+    .annotation-content-text {
+        margin-left: 8px; /* 文字和横线的间距 */
+        font-size: 14px;
+        color: #333;
+        white-space: nowrap; /* 防止内容换行 */
+    }
+    
+    .r6o-popup { display: none !important; }
+    .r6o-highlight { background: rgba(255, 229, 0, 0.3); }
+  </style>
+</head>
+<body>
+
+  <h1>带内容的自定义代码标注</h1>
+  <p>请在下面的代码上用鼠标拖拽选择一段，然后在弹出的输入框中填写内容。</p>
+
+  <div id="code-container">select * from [[Choice=?database|platform_master|platform_db0]].[[Choice=[[Snippet=sql:.[[Choice=?database|platform_master|platform_db0]]]]]] where 1=1</div>
+  
+  <div id="annotation-renderer"></div>
+
+  <script>
+    const r = Recogito.init({
+      content: 'code-container'
+    });
+
+    // --- 核心改动：监听 'createSelection' 而不是 'createAnnotation' ---
+    r.on('createSelection', (selection) => {
+      // 1. 弹出输入框让用户输入内容
+      const content = prompt("请输入标注内容:");
+
+      // 2. 如果用户输入了内容 (没有点击取消)
+      if (content) {
+        // 3. 手动为这个 selection 添加我们想要的 body (内容)
+        selection.body = {
+          type: 'TextualBody',
+          value: content,
+          purpose: 'commenting'
+        };
+
+        // 4. 将这个完整的 annotation 添加到 Recogito 实例中
+        r.addAnnotation(selection);
+      } else {
+        // 如果用户取消输入，就清除这次的选择高亮
+        r.clearAnnotations();
+      }
+    });
+    
+    // 我们仍然需要监听 create 和 delete 事件来触发重绘
+    r.on('createAnnotation', () => renderCustomAnnotations(r.getAnnotations()));
+    r.on('deleteAnnotation', () => renderCustomAnnotations(r.getAnnotations()));
+// 創建一個全局的 Canvas 上下文用於測量文字，避免重複創建
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d');
+
+function renderCustomAnnotations(annotations) {
+  const renderer = document.getElementById('annotation-renderer');
+  const codeEl = document.getElementById('code-container');
+  renderer.innerHTML = '';
+  
+  // 獲取文字樣式，以便精確測量
+  // 注意：CSS中的.annotation-content-text樣式會影響測量結果
+  const textStyle = window.getComputedStyle(renderer); // 實際上應該獲取文字元素的樣式，但此處可簡化
+  const font = `${textStyle.fontSize} ${textStyle.fontFamily}`;
+  ctx.font = font;
+
+  const levels = []; // 用來處理嵌套佈局
+
+  annotations.forEach((annotation, index) => {
+    const selector = annotation.target.selector.find(s => s.type === 'TextPositionSelector');
+    if (!selector) return;
+
+    const rects = getRectsForRange(codeEl, selector.start, selector.end);
+    if (rects.length === 0) return;
+
+    const firstRect = rects[0];
+    const codeContainerRect = codeEl.getBoundingClientRect();
+
+    const x = firstRect.left - codeContainerRect.left;
+    const lineWidth = firstRect.width;
+
+    // --- 核心改動從這裡開始 ---
+
+    // 1. 獲取标注内容文字
+    const body = Array.isArray(annotation.body) ? annotation.body[0] : annotation.body;
+    const contentText = body ? body.value : '';
+    
+    // 2. 測量文字寬度
+    const textMetrics = ctx.measureText(contentText);
+    const textWidth = textMetrics.width;
+    const textGap = 8; // 文字和紅線的間距 (margin-left: 8px)
+
+    // 3. 計算總佔用寬度
+    const totalWidth = lineWidth + (contentText ? textGap + textWidth : 0);
+
+    // 4. 使用新的 totalWidth 來計算嵌套層級 (level)
+    let level = 0;
+    while (true) {
+      if (!levels[level]) {
+        levels[level] = [];
+        break;
+      }
+      // 使用總寬度來判斷是否重疊
+      const isOverlapping = levels[level].some(range => x < range.end && x + totalWidth > range.start);
+      if (isOverlapping) {
+        level++;
+      } else {
+        break;
+      }
+    }
+    // 將這個标注佔用的完整空間記錄下來
+    levels[level].push({ start: x, end: x + totalWidth });
+    
+    // --- 渲染部分（與之前相同，但現在佈局是正確的）---
+    const wrapper = document.createElement('div');
+    wrapper.className = 'custom-annotation-wrapper';
+    wrapper.style.left = `${x}px`;
+    wrapper.style.top = `${level * 25}px`;
+
+    const line = document.createElement('div');
+    line.className = 'custom-annotation-line';
+    line.dataset.label = index + 1;
+    line.style.width = `${lineWidth}px`;
+
+    const contentEl = document.createElement('span');
+    contentEl.className = 'annotation-content-text';
+    contentEl.textContent = contentText;
+
+    wrapper.appendChild(line);
+    wrapper.appendChild(contentEl);
+    renderer.appendChild(wrapper);
+  });
+}
+
+    /**
+     * 輔助函數：將全局字符偏移量轉換為屏幕上的矩形座標
+     * 這個版本能夠處理容器內包含多個子節點或HTML標籤的情況。
+     * @param {HTMLElement} element - 包含文本的根元素
+     * @param {number} startOffset - 全局起始字符索引
+     * @param {number} endOffset - 全局結束字符索引
+     * @returns {DOMRect[]} - 座標矩形數組
+     */
+    function getRectsForRange(element, startOffset, endOffset) {
+    let startNode, localStartOffset, endNode, localEndOffset;
+    
+    // 使用 TreeWalker 來遍歷所有文字節點
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    
+    let currentNode;
+    let charCount = 0;
+
+    // 遍歷所有文字節點，找到起始點和結束點所在的具體節點和局部偏移量
+    while (currentNode = walker.nextNode()) {
+        const nodeLength = currentNode.textContent.length;
+        
+        // 如果還沒找到起始點，且當前節點包含了起始點
+        if (startNode === undefined && startOffset >= charCount && startOffset < charCount + nodeLength) {
+        startNode = currentNode;
+        localStartOffset = startOffset - charCount;
+        }
+        
+        // 如果還沒找到結束點，且當前節點包含了結束點
+        if (endNode === undefined && endOffset > charCount && endOffset <= charCount + nodeLength) {
+        endNode = currentNode;
+        localEndOffset = endOffset - charCount;
+        }
+
+        // 如果都找到了，就提前結束循環
+        if (startNode && endNode) {
+        break;
+        }
+        
+        charCount += nodeLength;
+    }
+    
+    // 如果成功找到了起始和結束節點，則創建 Range
+    if (startNode && endNode) {
+        const range = document.createRange();
+        range.setStart(startNode, localStartOffset);
+        range.setEnd(endNode, localEndOffset);
+        return Array.from(range.getClientRects());
+    }
+    
+    // 如果找不到，返回空數組
+    return [];
+    }
+  </script>
+
+</body>
+</html>
