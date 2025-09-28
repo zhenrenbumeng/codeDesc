@@ -23,7 +23,20 @@
     #annotation-renderer {
       position: relative;
       height: 200px;
+      top: -20px;
     }
+
+    /* 簡易源碼編輯區 */
+    #editor-container { margin-bottom: 12px; }
+    #code-editor {
+      width: 100%;
+      height: 120px;
+      box-sizing: border-box;
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 14px;
+      line-height: 1.5em;
+    }
+    #apply-code-btn { margin-top: 6px; }
 
     .custom-annotation-wrapper {
         position: absolute;
@@ -35,14 +48,14 @@
     .custom-annotation-line {
       box-sizing: border-box;
       height: 100%;
-      border-bottom: 2px solid red;
+      border-top: 2px solid red;
       border-left: 2px solid red;
     }
 
     .custom-annotation-line::before {
       content: attr(data-label);
       position: absolute;
-      left: -20px;
+      left: -8px;
       top: 0;
       color: red;
       font-size: 14px;
@@ -51,13 +64,16 @@
     
     /* 新增：标注内容的样式 */
     .annotation-content-text {
-        margin-left: 8px; /* 文字和横线的间距 */
+        margin-right: 8px; /* 文字在左，與紅線間距 */
         font-size: 14px;
         color: #333;
-        white-space: nowrap; /* 防止内容换行 */
+        white-space: nowrap; /* 防止內容換行 */
+        position: absolute;
+        left: 4px;
     }
     
-    .r6o-popup { display: none !important; }
+    /* 顯示原生編輯器彈窗 */
+    /* .r6o-popup 視版本可能不存在，保留默認顯示即可 */
     .r6o-highlight { background: rgba(255, 229, 0, 0.3); }
   </style>
 </head>
@@ -66,7 +82,15 @@
   <h1>带内容的自定义代码标注</h1>
   <p>请在下面的代码上用鼠标拖拽选择一段，然后在弹出的输入框中填写内容。</p>
 
-  <div id="code-container">select * from [[Choice=?database|platform_master|platform_db0]].[[Choice=[[Snippet=sql:.[[Choice=?database|platform_master|platform_db0]]]]]] where 1=1</div>
+  <div id="editor-container">
+    <textarea id="code-editor" placeholder="在此粘贴/编辑源代码，然后点击“应用到代码”"></textarea>
+    <div>
+      <button id="apply-code-btn" class="r6o-btn outline">应用到代码</button>
+      <span style="margin-left:8px;color:#888">粘贴时会清空现有标注</span>
+    </div>
+  </div>
+
+  <div id="code-container">select * from [[Choice=?database|master|db0]].[[Choice=[[Snippet=sql:[[Choice=?database|master|db0]]]]]] where ^|</div>
   
   <div id="annotation-renderer"></div>
 
@@ -74,6 +98,9 @@
     const r = Recogito.init({
       content: 'code-container'
     });
+    
+    // 按创建顺序记录标注的 id，用于自定义渲染时的排序与编号
+    const annotationOrder = [];
 
     // --- 核心改动：监听 'createSelection' 而不是 'createAnnotation' ---
     r.on('createSelection', (selection) => {
@@ -98,8 +125,100 @@
     });
     
     // 我们仍然需要监听 create 和 delete 事件来触发重绘
-    r.on('createAnnotation', () => renderCustomAnnotations(r.getAnnotations()));
-    r.on('deleteAnnotation', () => renderCustomAnnotations(r.getAnnotations()));
+    r.on('createAnnotation', (annotation) => {
+      if (annotation && annotation.id && !annotationOrder.includes(annotation.id)) {
+        annotationOrder.push(annotation.id);
+      }
+      renderCustomAnnotations(r.getAnnotations());
+    });
+    r.on('deleteAnnotation', (annotation) => {
+      if (annotation && annotation.id) {
+        const idx = annotationOrder.indexOf(annotation.id);
+        if (idx > -1) annotationOrder.splice(idx, 1);
+      }
+      renderCustomAnnotations(r.getAnnotations());
+    });
+    // 更新事件：编辑后重新渲染
+    r.on('updateAnnotation', () => renderCustomAnnotations(r.getAnnotations()));
+
+    // 源碼編輯框：粘貼時清空現有標注
+    const editorEl = document.getElementById('code-editor');
+    const applyBtn = document.getElementById('apply-code-btn');
+    const codeElDom = document.getElementById('code-container');
+
+    function clearAllAnnotations() {
+      try {
+        const anns = r.getAnnotations();
+        anns.forEach(a => {
+          if (a && a.id && typeof r.removeAnnotation === 'function') r.removeAnnotation(a.id);
+        });
+      } catch (e) {}
+      annotationOrder.length = 0;
+      const renderer = document.getElementById('annotation-renderer');
+      if (renderer) renderer.innerHTML = '';
+    }
+
+    editorEl.addEventListener('paste', () => {
+      // 略延遲，讓剪貼板內容進入 textarea 後再清空標注
+      setTimeout(() => clearAllAnnotations(), 0);
+    });
+
+    applyBtn.addEventListener('click', () => {
+      const newCode = editorEl.value || '';
+      // 更新代碼文本
+      codeElDom.textContent = newCode;
+      // 清空並重繪自定義標注
+      clearAllAnnotations();
+    });
+
+    // 小工具：等待 DOM 元素出現
+    function waitForElement(selector, timeout = 1500, step = 50) {
+      return new Promise(resolve => {
+        const t0 = Date.now();
+        const tick = () => {
+          const el = document.querySelector(selector);
+          if (el) return resolve(el);
+          if (Date.now() - t0 >= timeout) return resolve(null);
+          setTimeout(tick, step);
+        };
+        tick();
+      });
+    }
+
+    // 再次点击标注：打開原生編輯器，模擬選擇 Edit 進入編輯
+    r.on('selectAnnotation', async (annotation) => {
+      if (typeof r.selectAnnotation === 'function') {
+        r.selectAnnotation(annotation);
+      }
+
+      // 等待編輯器出現
+      const editor = await waitForElement('.r6o-editor');
+      if (!editor) return;
+
+      // 打開右上角菜單
+      const arrow = editor.querySelector('.r6o-widget.comment .r6o-arrow-down');
+      if (arrow && !arrow.classList.contains('r6o-menu-open')) {
+        arrow.click();
+      }
+
+      // 等待菜單渲染，點擊其中的 Edit/编辑
+      await waitForElement('.r6o-widget.comment .r6o-comment-dropdown-menu');
+      const items = editor.querySelectorAll('.r6o-widget.comment .r6o-comment-dropdown-menu li');
+      const editItem = Array.from(items).find(li => /^(edit|编辑)$/i.test(li.textContent.trim()));
+      if (editItem) editItem.click();
+
+      // 進入編輯後聚焦到可編輯文本
+      const editable = await waitForElement('.r6o-widget.comment .r6o-editable-text');
+      if (editable) {
+        editable.focus();
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editable);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    });
 // 創建一個全局的 Canvas 上下文用於測量文字，避免重複創建
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d');
@@ -117,18 +236,30 @@ function renderCustomAnnotations(annotations) {
 
   const levels = []; // 用來處理嵌套佈局
 
-  annotations.forEach((annotation, index) => {
+  // 按创建顺序对标注进行排序，避免默认的“按文本索引”顺序
+  const ordered = annotations.slice().sort((a, b) => {
+    const ia = annotationOrder.indexOf(a.id);
+    const ib = annotationOrder.indexOf(b.id);
+    if (ia === -1 && ib === -1) return 0; // 若都不在序列中，保持相对顺序
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+
+  ordered.forEach((annotation, index) => {
     const selector = annotation.target.selector.find(s => s.type === 'TextPositionSelector');
     if (!selector) return;
 
     const rects = getRectsForRange(codeEl, selector.start, selector.end);
     if (rects.length === 0) return;
 
-    const firstRect = rects[0];
+    // 由於 Recogito 會在被標注文本周圍插入 span，Range 可能被切成多個 rect。
+    // 取所有 rect 的最小 left 與最大 right，確保橫線覆蓋完整選區。
     const codeContainerRect = codeEl.getBoundingClientRect();
-
-    const x = firstRect.left - codeContainerRect.left;
-    const lineWidth = firstRect.width;
+    const minLeft = Math.min.apply(null, rects.map(r => r.left));
+    const maxRight = Math.max.apply(null, rects.map(r => r.right));
+    const x = minLeft - codeContainerRect.left;
+    const lineWidth = Math.max(0, maxRight - minLeft);
 
     // --- 核心改動從這裡開始 ---
 
